@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Ultimate Slime Physics</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Helvetica Neue', sans-serif; }
+        canvas { display: block; filter: blur(12px) contrast(25); background: #000; }
+        
+        /* UIオーバーレイ */
+        #ui {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            display: flex; flex-direction: column; justify-content: center;
+            align-items: center; background: rgba(0,0,0,0.7); color: white;
+            z-index: 100; transition: opacity 0.5s;
+        }
+        .controls {
+            position: absolute; bottom: 20px; left: 20px; color: rgba(255,255,255,0.5);
+            z-index: 50; pointer-events: none; font-size: 12px;
+        }
+        button {
+            padding: 15px 40px; font-size: 18px; border-radius: 50px;
+            border: none; background: #3498db; color: white; cursor: pointer;
+            box-shadow: 0 4px 15px rgba(52, 152, 219, 0.4);
+        }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <h1>Ultimate Slime</h1>
+    <p>PC: マウスでかき混ぜる / スマホ: 傾けて振る</p>
+    <button id="startBtn">シミュレーション開始</button>
+</div>
+
+<div class="controls">
+    Click/Tap: Add Ball | Shake: Explode | Tilt: Change Gravity
+</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const ui = document.getElementById('ui');
+
+let width, height;
+let balls = [];
+let gravityX = 0;
+let gravityY = 0.5;
+const friction = 0.97;
+const bounce = 0.6;
+let mouse = { x: -1000, y: -1000, oldX: 0, oldY: 0, vx: 0, vy: 0, active: false };
+
+// --- 初期設定 ---
+function resize() {
+    width = canvas.width = window.innerWidth;
+    height = canvas.height = window.innerHeight;
+}
+
+class SlimeBall {
+    constructor(x, y, r) {
+        this.x = x || Math.random() * width;
+        this.y = y || -50;
+        this.radius = r || Math.random() * 10 + 15;
+        this.vx = (Math.random() - 0.5) * 10;
+        this.vy = (Math.random() - 0.5) * 10;
+        this.hue = Math.random() * 360;
+        this.mass = this.radius;
+    }
+
+    update() {
+        // 1. 重力の適用
+        this.vx += gravityX;
+        this.vy += gravityY;
+
+        // 2. マウス/タッチ干渉 (かき混ぜ)
+        if (mouse.active) {
+            const dx = this.x - mouse.x;
+            const dy = this.y - mouse.y;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            if (dist < 150) {
+                const f = (150 - dist) / 150;
+                this.vx += mouse.vx * f * 0.6;
+                this.vy += mouse.vy * f * 0.6;
+            }
+        }
+
+        // 3. 物理移動と摩擦
+        this.vx *= friction;
+        this.vy *= friction;
+        this.x += this.vx;
+        this.y += this.vy;
+        this.hue += 0.5;
+
+        // 4. 壁の境界判定
+        if (this.y + this.radius > height) {
+            this.y = height - this.radius;
+            this.vy *= -bounce;
+        } else if (this.y - this.radius < 0) {
+            this.y = this.radius;
+            this.vy *= -bounce;
+        }
+        if (this.x + this.radius > width) {
+            this.x = width - this.radius;
+            this.vx *= -bounce;
+        } else if (this.x - this.radius < 0) {
+            this.x = this.radius;
+            this.vx *= -bounce;
+        }
+    }
+
+    draw() {
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+        ctx.fillStyle = `hsl(${this.hue}, 80%, 60%)`;
+        ctx.fill();
+    }
+}
+
+// --- 衝突解決 (円同士の相互作用) ---
+function resolveCollisions() {
+    for (let i = 0; i < balls.length; i++) {
+        for (let j = i + 1; j < balls.length; j++) {
+            const b1 = balls[i];
+            const b2 = balls[j];
+            const dx = b2.x - b1.x;
+            const dy = b2.y - b1.y;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            const minDist = b1.radius + b2.radius;
+
+            if (dist < minDist) {
+                // めり込み防止
+                const overlap = minDist - dist;
+                const nx = dx / dist;
+                const ny = dy / dist;
+                b1.x -= nx * overlap / 2;
+                b1.y -= ny * overlap / 2;
+                b2.x += nx * overlap / 2;
+                b2.y += ny * overlap / 2;
+
+                // 速度交換（簡易）
+                const vDotN = (b1.vx - b2.vx) * nx + (b1.vy - b2.vy) * ny;
+                if (vDotN > 0) {
+                    const impulse = (1.5 * vDotN) / (b1.mass + b2.mass);
+                    b1.vx -= impulse * b2.mass * nx;
+                    b1.vy -= impulse * b2.mass * ny;
+                    b2.vx += impulse * b1.mass * nx;
+                    b2.vy += impulse * b1.mass * ny;
+                }
+            }
+        }
+    }
+}
+
+// --- センサー系イベント ---
+function initSensors() {
+    // 傾き (ジャイロ)
+    window.addEventListener('deviceorientation', (e) => {
+        if (e.beta !== null) {
+            gravityX = e.gamma / 20;
+            gravityY = e.beta / 20;
+        }
+    });
+
+    // 振る (シェイク)
+    let lastShake = 0;
+    window.addEventListener('devicemotion', (e) => {
+        const acc = e.accelerationIncludingGravity;
+        if (!acc) return;
+        if (Math.abs(acc.x) + Math.abs(acc.y) + Math.abs(acc.z) > 35) {
+            const now = Date.now();
+            if (now - lastShake > 600) {
+                balls.forEach(b => {
+                    b.vx += (Math.random() - 0.5) * 50;
+                    b.vy += (Math.random() - 0.5) * 50;
+                });
+                lastShake = now;
+            }
+        }
+    });
+}
+
+// --- マウス/タッチイベント ---
+const updateMouse = (e) => {
+    mouse.active = true;
+    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    mouse.oldX = mouse.x;
+    mouse.oldY = mouse.y;
+    mouse.x = clientX;
+    mouse.y = clientY;
+    mouse.vx = mouse.x - mouse.oldX;
+    mouse.vy = mouse.y - mouse.oldY;
+};
+
+window.addEventListener('mousemove', updateMouse);
+window.addEventListener('touchstart', (e) => {
+    updateMouse(e);
+    balls.push(new SlimeBall(mouse.x, mouse.y));
+});
+window.addEventListener('touchmove', updateMouse);
+window.addEventListener('mousedown', () => balls.push(new SlimeBall(mouse.x, mouse.y)));
+
+// --- メインループ ---
+function animate() {
+    ctx.clearRect(0, 0, width, height);
+    
+    resolveCollisions();
+    balls.forEach(ball => {
+        ball.update();
+        ball.draw();
+    });
+
+    mouse.vx *= 0.9;
+    mouse.vy *= 0.9;
+    requestAnimationFrame(animate);
+}
+
+// --- 開始処理 ---
+document.getElementById('startBtn').addEventListener('click', async () => {
+    if (typeof DeviceMotionEvent.requestPermission === 'function') {
+        await DeviceMotionEvent.requestPermission();
+        await DeviceOrientationEvent.requestPermission();
+    }
+    initSensors();
+    ui.style.opacity = '0';
+    setTimeout(() => ui.style.display = 'none', 500);
+    
+    for (let i = 0; i < 120; i++) balls.push(new SlimeBall());
+    animate();
+});
+
+window.addEventListener('resize', resize);
+resize();
+</script>
+</body>
+</html>
